@@ -21,6 +21,7 @@ class AudioProcessor:
         audio_data: np.ndarray,
         input_gain_db: float = 0.0,
         air_gain_db: float = 2.0,
+        presence_db: float = 3.0,
         drive_low_db: float = 0.0,
         drive_mid_db: float = 0.0,
         drive_high_db: float = 0.0,
@@ -99,7 +100,8 @@ class AudioProcessor:
             # Bring vocals and snare "snap" forward without harshness
             b_presence, a_presence = signal.butter(2, 3000.0 / nyquist, btype="high")
             presence_band = signal.filtfilt(b_presence, a_presence, mid, axis=0)
-            mid = mid + (presence_band * 0.3)  # +3dB presence boost
+            presence_gain = 10 ** (presence_db / 20.0) - 1.0
+            mid = mid + (presence_band * presence_gain)
 
             # --- Mid-Range Mud Cleanup ---
             if mud_bypass:
@@ -224,6 +226,7 @@ class AudioProcessor:
         audio_data: np.ndarray,
         input_gain_db: float = 0.0,
         air_gain_db: float = 2.0,
+        presence_db: float = 3.0,
         drive_low_db: float = 0.0,
         drive_mid_db: float = 0.0,
         drive_high_db: float = 0.0,
@@ -391,11 +394,10 @@ class AudioProcessor:
         Calculates the Root Mean Square (RMS) level of the signal in dBFS.
         Useful for visualizing headroom before saturation stages.
         """
-        # Avoid log(0)
         if np.all(audio_data == 0):
             return -np.inf
 
-        rms_linear = np.sqrt(np.mean(np.square(audio_data)))
+        rms_linear = np.sqrt(np.mean(np.square(audio_data.flatten())))
         rms_db = 20 * np.log10(rms_linear)
         return rms_db
 

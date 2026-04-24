@@ -86,15 +86,17 @@ class UIController:
             self.view.mono_bypass_chk.config(command=self.on_slider_change)
         if hasattr(self.view, "mud_bypass_chk"):
             self.view.mud_bypass_chk.config(command=self.on_slider_change)
+        if hasattr(self.view, "mud_slider"):
+            self.view.mud_slider.config(command=self.on_slider_change)
         if hasattr(self.view, "punch_bypass_chk"):
             self.view.punch_bypass_chk.config(command=self.on_slider_change)
+        if hasattr(self.view, "punch_slider"):
+            self.view.punch_slider.config(command=self.on_slider_change)
         if hasattr(self.view, "presence_slider"):
             self.view.presence_slider.config(command=self.on_slider_change)
 
         self.view.sat_mode_combo.bind("<<ComboboxSelected>>", self.on_slider_change)
         self.view.mono_freq_slider.config(command=self.on_slider_change)
-        self.view.mud_slider.config(command=self.on_slider_change)
-        self.view.punch_slider.config(command=self.on_slider_change)
 
         # Presets Bindings
         self.refresh_presets()
@@ -593,6 +595,9 @@ class UIController:
         return {
             "input_gain_db": float(self.view.gain_slider.get()),
             "air_gain_db": float(self.view.air_slider.get()),
+            "presence_db": float(self.view.presence_slider.get())
+            if hasattr(self.view, "presence_slider")
+            else 3.0,
             "stereo_width_db": float(self.view.width_slider.get()),
             "drive_low_db": float(self.view.drive_low_slider.get()),
             "drive_mid_db": float(self.view.drive_mid_slider.get()),
@@ -814,6 +819,9 @@ class UIController:
                 params = {
                     "input_gain_db": float(self.view.gain_slider.get()),
                     "air_gain_db": float(self.view.air_slider.get()),
+                    "presence_db": float(self.view.presence_slider.get())
+                    if hasattr(self.view, "presence_slider")
+                    else 3.0,
                     "stereo_width_db": float(self.view.width_slider.get()),
                     "drive_low_db": float(self.view.drive_low_slider.get()),
                     "drive_mid_db": float(self.view.drive_mid_slider.get()),
@@ -826,6 +834,19 @@ class UIController:
                     "match_eq_fir": self.match_fir_coeff,
                     "match_amount": float(self.view.match_amount_slider.get()) / 100.0,
                     "glue_db": float(self.view.glue_slider.get()),
+                    "parallel_comp": float(self.view.parallel_slider.get()) / 100.0,
+                    "mud_cleanup_db": float(self.view.mud_slider.get())
+                    if hasattr(self.view, "mud_slider")
+                    else 2.0,
+                    "mud_bypass": self.view.mud_bypass_var.get()
+                    if hasattr(self.view, "mud_bypass_var")
+                    else True,
+                    "punch_db": float(self.view.punch_slider.get())
+                    if hasattr(self.view, "punch_slider")
+                    else 0.0,
+                    "punch_bypass": self.view.punch_bypass_var.get()
+                    if hasattr(self.view, "punch_bypass_var")
+                    else False,
                 }
 
                 # Double-check render (some apps like soundfile don't like 32-bit for MP3)
@@ -883,19 +904,12 @@ class UIController:
 
         def analysis_thread():
             try:
-                # 1. Take current settings (Air, Drive)
-                params = {
-                    "air_gain_db": float(self.view.air_slider.get()),
-                    "stereo_width_db": float(self.view.width_slider.get()),
-                    "drive_low_db": float(self.view.drive_low_slider.get()),
-                    "drive_mid_db": float(self.view.drive_mid_slider.get()),
-                    "drive_high_db": float(self.view.drive_high_slider.get()),
-                    "exciter_bypass": self.view.exciter_bypass_var.get(),
-                    "saturation_mode": self.view.sat_mode_combo.get(),
-                }
+                # 1. Take current settings from _get_current_params
+                params = self._get_current_params()
+                params["target_lufs"] = float(self.view.lufs_slider.get())
 
                 # 2. Start from current gain
-                current_gain = float(self.view.gain_slider.get())
+                current_gain = params.get("input_gain_db", 0.0)
 
                 # Simple iterative approach (max 3 passes for efficiency)
                 for i in range(3):
@@ -955,23 +969,11 @@ class UIController:
         """
         target = float(self.view.lufs_slider.get())
 
-        # 1. Take current settings
-        params = {
-            "air_gain_db": float(self.view.air_slider.get()),
-            "stereo_width_db": float(self.view.width_slider.get()),
-            "drive_low_db": float(self.view.drive_low_slider.get()),
-            "drive_mid_db": float(self.view.drive_mid_slider.get()),
-            "drive_high_db": float(self.view.drive_high_slider.get()),
-            "exciter_bypass": self.view.exciter_bypass_var.get(),
-            "saturation_mode": self.view.sat_mode_combo.get(),
-            "mono_freq": float(self.view.mono_freq_slider.get()),
-            "mono_bypass": self.view.mono_bypass_var.get(),
-            "match_eq_fir": self.match_fir_coeff,
-            "match_amount": float(self.view.match_amount_slider.get()) / 100.0,
-            "glue_db": float(self.view.glue_slider.get()),
-        }
+        # 1. Take current settings from _get_current_params
+        params = self._get_current_params()
+        params["target_lufs"] = target
 
-        current_gain = float(self.view.gain_slider.get())
+        current_gain = params.get("input_gain_db", 0.0)
         actual_lufs = -60.0  # fallback
 
         for i in range(3):
@@ -1308,6 +1310,16 @@ class UIController:
                             p_data.get("glue_db", float(self.view.glue_slider.get())),
                         )
                     ),
+                    "presence_db": float(
+                        p_data.get(
+                            "presence",
+                            p_data.get("presence_db", 3.0),
+                        )
+                    ),
+                    "mud_cleanup_db": float(p_data.get("mud_cleanup_db", 2.0)),
+                    "mud_bypass": bool(p_data.get("mud_bypass", True)),
+                    "punch_db": float(p_data.get("punch_db", 0.0)),
+                    "punch_bypass": bool(p_data.get("punch_bypass", False)),
                 }
 
                 # Perform the master
