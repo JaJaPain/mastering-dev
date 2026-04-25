@@ -3,7 +3,7 @@ TITLE Mastering Console - SPECTRAL PROFILE LAB (feature branch)
 SETLOCAL EnableDelayedExpansion
 
 :: 1. PROJECT FOLDER
-SET "PROJECT_DIR=D:\MasteringApp"
+SET "PROJECT_DIR=D:\NewProjectCode"
 SET "BRANCH=feature/spectral-profile-library"
 
 echo ========================================

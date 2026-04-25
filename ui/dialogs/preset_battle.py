@@ -301,6 +301,12 @@ class ComparisonConsole(tk.Toplevel):
         
         self.win_btns = {}
         
+        # --- Loudness Matching State ---
+        self.loudness_matched = False
+        self.original_audio_dict = {}  # Unmodified copies for toggling back
+        self.lufs_values = {}  # Measured LUFS per track
+        self.gain_offsets_db = {}  # Per-track gain offset when matched
+        
         self.configure(bg=Colors.BG_MAIN)
         
         # Stop playback on red X exit
@@ -316,6 +322,48 @@ class ComparisonConsole(tk.Toplevel):
             self.player.stop()
         self.destroy()
         self.controller.view.deiconify()
+
+    def toggle_loudness_match(self):
+        """Toggle loudness matching on/off. Normalizes all tracks to the quietest LUFS."""
+        self.loudness_matched = self.loudness_match_var.get()
+        
+        was_playing = hasattr(self, 'player') and self.player.is_playing
+        if was_playing:
+            self.player.pause()
+        
+        if self.loudness_matched:
+            # Apply gain offsets (attenuate louder tracks down to the quietest)
+            for name in self.audio_dict:
+                offset_db = self.gain_offsets_db.get(name, 0.0)
+                if offset_db != 0.0:
+                    gain_linear = 10 ** (offset_db / 20.0)
+                    self.audio_dict[name] = self.original_audio_dict[name] * gain_linear
+                else:
+                    self.audio_dict[name] = self.original_audio_dict[name].copy()
+            self.lufs_status_var.set("MATCHED \u2713")
+        else:
+            # Restore original unmodified buffers
+            for name in self.audio_dict:
+                self.audio_dict[name] = self.original_audio_dict[name].copy()
+            # Restore spread readout
+            valid_lufs = {k: v for k, v in self.lufs_values.items() if v > -70}
+            if valid_lufs:
+                range_db = max(valid_lufs.values()) - min(valid_lufs.values())
+                self.lufs_status_var.set(f"Spread: {range_db:.1f} dB")
+        
+        # Rebuild metering buffers
+        ds_factor = self.sample_rate // self.meter_sample_rate
+        for name, f_data in self.audio_dict.items():
+            if ds_factor > 1:
+                self.metering_dict[name] = f_data[::ds_factor]
+            else:
+                self.metering_dict[name] = f_data
+        
+        # Re-prime the player with the adjusted buffer
+        self.solo(self.active_version)
+        
+        if was_playing:
+            self.player.play()
 
     def declare_winner(self, winner_name):
         """Called when a user picks a winner. Gives options to keep or delete losing masters."""
@@ -384,8 +432,37 @@ class ComparisonConsole(tk.Toplevel):
             messagebox.showerror("Error Saving Master Files", f"Could not cleanly finish file management:\n{e}", parent=self)
 
     def setup_ui(self):
-        # Header
-        ttk.Label(self, text="SYNCED MASTER COMPARISON", font=("Segoe UI", 16, "bold")).pack(pady=20)
+        # Header with Loudness Match toggle
+        header_frame = tk.Frame(self, bg=Colors.BG_MAIN)
+        header_frame.pack(fill=tk.X, pady=(20, 10), padx=20)
+        
+        ttk.Label(header_frame, text="SYNCED MASTER COMPARISON", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
+        
+        # --- Loudness Match Toggle ---
+        match_frame = tk.Frame(header_frame, bg=Colors.BG_PANEL, padx=12, pady=6)
+        match_frame.pack(side=tk.RIGHT)
+        
+        self.loudness_match_var = tk.BooleanVar(value=False)
+        self.loudness_btn = tk.Checkbutton(
+            match_frame,
+            text="\U0001f50a  Loudness Match",
+            variable=self.loudness_match_var,
+            command=self.toggle_loudness_match,
+            bg=Colors.BG_PANEL,
+            fg="#FFD54F",
+            selectcolor=Colors.BG_HEADER,
+            activebackground=Colors.BG_PANEL,
+            activeforeground="#FFD54F",
+            font=("Segoe UI", 10, "bold"),
+            state="disabled",  # Enabled after LUFS analysis completes
+        )
+        self.loudness_btn.pack(side=tk.LEFT)
+        
+        self.lufs_status_var = tk.StringVar(value="")
+        self.lufs_status_label = ttk.Label(match_frame, textvariable=self.lufs_status_var,
+                                           font=("Segoe UI", 8), foreground=Colors.TEXT_SECONDARY,
+                                           background=Colors.BG_PANEL)
+        self.lufs_status_label.pack(side=tk.LEFT, padx=(8, 0))
         
         # --- Initialize Scrollable Area ---
         main_scroll_canvas = tk.Canvas(self, bg=Colors.BG_MAIN, highlightthickness=0)
@@ -575,13 +652,27 @@ class ComparisonConsole(tk.Toplevel):
             w.set_progress(progress)
 
     def async_load_waveforms(self):
-        """Processes waveforms and removes loading screen."""
+        """Processes waveforms, measures LUFS, and removes loading screen."""
+        import pyloudnorm as pyln
+        meter = pyln.Meter(self.sample_rate)
+        
         for i, (name, data) in enumerate(self.audio_dict.items()):
             # HEAVY WORK: Pre-convert to contiguous float32 to avoid hiccups during solo switches
             if data.ndim == 1:
                 data = data.reshape(-1, 1)
             f_data = np.ascontiguousarray(data, dtype=np.float32)
             self.audio_dict[name] = f_data
+            
+            # --- Measure integrated LUFS for loudness matching ---
+            try:
+                # pyloudnorm expects float64 for accuracy
+                lufs_data = data.astype(np.float64) if data.dtype != np.float64 else data
+                if lufs_data.ndim == 1:
+                    lufs_data = lufs_data.reshape(-1, 1)
+                lufs_val = meter.integrated_loudness(lufs_data)
+                self.lufs_values[name] = lufs_val
+            except Exception:
+                self.lufs_values[name] = -np.inf
             
             # --- CREATE LOW-RES METERING BUFFER ---
             # Downsample to 4kHz to save CPU during real-time metering
@@ -593,7 +684,30 @@ class ComparisonConsole(tk.Toplevel):
             
             self.waveforms[name].update_data(f_data)
             self.update() # Keep UI alive
+        
+        # --- Store originals and compute gain offsets ---
+        # Keep a pristine copy of every buffer so we can toggle match on/off
+        for name, f_data in self.audio_dict.items():
+            self.original_audio_dict[name] = f_data.copy()
+        
+        # Calculate gain offsets: bring every track DOWN to the quietest one
+        valid_lufs = {k: v for k, v in self.lufs_values.items() if v > -70}
+        if len(valid_lufs) >= 2:
+            quietest = min(valid_lufs.values())
+            for name in self.audio_dict:
+                track_lufs = self.lufs_values.get(name, -np.inf)
+                if track_lufs > -70:
+                    self.gain_offsets_db[name] = quietest - track_lufs  # Always <= 0
+                else:
+                    self.gain_offsets_db[name] = 0.0
             
+            # Build status string
+            range_db = max(valid_lufs.values()) - min(valid_lufs.values())
+            self.lufs_status_var.set(f"Spread: {range_db:.1f} dB")
+            self.loudness_btn.config(state="normal")
+        else:
+            self.lufs_status_var.set("Unable to measure")
+        
         # Pre-initialize player and prime first available buffer
         from engine.io.playback import AudioPlayer
         self.player = AudioPlayer()

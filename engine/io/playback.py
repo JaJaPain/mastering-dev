@@ -1,5 +1,7 @@
 import sounddevice as sd
 import numpy as np
+import threading
+
 
 class AudioPlayer:
     """
@@ -14,50 +16,72 @@ class AudioPlayer:
         self.is_playing = False
         self.loop_start = 0
         self.loop_end = 0
-        
+        self._lock = threading.Lock()  # Protects buffer swaps during playback
+
     def set_buffer(self, buffer: np.ndarray, sample_rate: int):
         """
-        Updates the playback buffer. 
+        Updates the playback buffer.
         If currently playing, the audio stream seamlessly reads from the new buffer.
+        
+        IMPORTANT: For zero-latency solo switching, pass pre-prepared float32
+        C-contiguous buffers.  If the buffer is already float32 + C-contiguous,
+        NO copy is made — just a pointer swap.
         """
         # Ensure the buffer is 2D for sounddevice (samples, channels)
         if buffer.ndim == 1:
             buffer = buffer.reshape(-1, 1)
-            
-        # Crucial for stable sounddevice output: lock it into 32-bit float C-contiguous structure
-        self.buffer = np.ascontiguousarray(buffer, dtype=np.float32)
-        self.sample_rate = sample_rate
-        
-        if self.buffer is not None and self.current_frame >= len(self.buffer):
-            self.current_frame = 0
+
+        # Only copy if actually needed — avoid 40MB+ copies on every solo click
+        if buffer.dtype == np.float32 and buffer.flags['C_CONTIGUOUS']:
+            prepared = buffer
+        else:
+            prepared = np.ascontiguousarray(buffer, dtype=np.float32)
+
+        with self._lock:
+            self.buffer = prepared
+            self.sample_rate = sample_rate
+
+            if self.buffer is not None and self.current_frame >= len(self.buffer):
+                self.current_frame = 0
 
     def play(self):
         if self.buffer is None or self.is_playing:
             return
-            
+
         def callback(outdata, frames, time, status):
-            if status:
-                pass # Ignore underflows in simple playback
-            
-            # Use local copies for thread safety
-            end_frame = self.loop_end if self.loop_end > 0 else len(self.buffer)
+            # Grab a stable reference under lock
+            with self._lock:
+                buf = self.buffer
+
+            if buf is None:
+                outdata[:] = 0
+                return
+
+            end_frame = self.loop_end if self.loop_end > 0 else len(buf)
             start_frame = self.loop_start
-            
+
             chunksize = min(end_frame - self.current_frame, frames)
-            
+
             if chunksize <= 0:
                 # Loop back if we hit the end
                 self.current_frame = start_frame
                 chunksize = min(end_frame - self.current_frame, frames)
-                
-            outdata[:chunksize] = self.buffer[self.current_frame:self.current_frame + chunksize]
+
+            if chunksize <= 0:
+                outdata[:] = 0
+                return
+
+            outdata[:chunksize] = buf[self.current_frame:self.current_frame + chunksize]
             if chunksize < frames:
                 # Loop back mid-chunk if needed
                 remaining = frames - chunksize
                 self.current_frame = start_frame
                 chunksize2 = min(end_frame - self.current_frame, remaining)
-                outdata[chunksize:chunksize+chunksize2] = self.buffer[self.current_frame:self.current_frame + chunksize2]
-                self.current_frame += chunksize2
+                if chunksize2 > 0:
+                    outdata[chunksize:chunksize+chunksize2] = buf[self.current_frame:self.current_frame + chunksize2]
+                    self.current_frame += chunksize2
+                if chunksize + chunksize2 < frames:
+                    outdata[chunksize+chunksize2:] = 0
             else:
                 self.current_frame += chunksize
 
@@ -70,10 +94,10 @@ class AudioPlayer:
         )
         self.stream.start()
         self.is_playing = True
-        
+
     def _on_finished(self):
         self.is_playing = False
-        
+
     def pause(self):
         """Stops playback but keeps the playhead position for resume."""
         if self.stream is not None:

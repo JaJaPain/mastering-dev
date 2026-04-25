@@ -88,6 +88,12 @@ class MainView(tk.Tk):
         self.btn_b = ttk.Button(controls_frame, text="B", width=4)
         self.btn_b.pack(side=tk.LEFT, padx=2)
 
+        # Loudness Match toggle for A/B comparison
+        self.ab_loudness_match_var = tk.BooleanVar(value=False)
+        self.btn_lm = ttk.Button(controls_frame, text="LM", width=3)
+        self.btn_lm.pack(side=tk.LEFT, padx=2)
+        ToolTip(self.btn_lm, "Loudness Match\nNormalizes A/B volume so\nyou judge tone, not loudness.")
+
         self.export_btn = ttk.Button(controls_frame, text="Export", width=6)
         self.export_btn.pack(side=tk.LEFT, padx=5)
 
@@ -346,6 +352,46 @@ class MainView(tk.Tk):
         self.air_slider.set(2.0)
         self.air_slider.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=10)
 
+        # Air Frequency
+        air_freq_frame = ttk.Frame(self.tone_tab, style="Panel.TFrame")
+        air_freq_frame.pack(fill=tk.X, padx=20, pady=5)
+        lbl_air_freq = ttk.Label(
+            air_freq_frame, text="Air Freq (kHz)", width=15, style="Panel.TLabel"
+        )
+        lbl_air_freq.pack(side=tk.LEFT)
+        ToolTip(lbl_air_freq, "Crossover for the Air Shelf.\n8kHz for presence, 12kHz for shimmer.")
+        self.air_freq_slider = ttk.Scale(
+            air_freq_frame,
+            from_=8.0,
+            to=16.0,
+            orient=tk.HORIZONTAL,
+            style="Horizontal.TScale",
+        )
+        self.air_freq_slider.set(10.0)
+        self.air_freq_slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+        self.air_freq_val = ttk.Label(
+            air_freq_frame, text="10.0 kHz", width=8, style="Panel.TLabel"
+        )
+        self.air_freq_val.pack(side=tk.RIGHT)
+
+        # Low-Bass Boost
+        low_bass_frame = ttk.Frame(self.tone_tab, style="Panel.TFrame")
+        low_bass_frame.pack(fill=tk.X, padx=20, pady=5)
+        lbl_low_bass = ttk.Label(
+            low_bass_frame, text="Low-Bass (dB)", width=15, style="Panel.TLabel"
+        )
+        lbl_low_bass.pack(side=tk.LEFT)
+        ToolTip(lbl_low_bass, "Sub-bass weight boost at 100Hz.\nAdds 'thump' and foundation.")
+        self.low_bass_slider = ttk.Scale(
+            low_bass_frame,
+            from_=0.0,
+            to=6.0,
+            orient=tk.HORIZONTAL,
+            style="Horizontal.TScale",
+        )
+        self.low_bass_slider.set(0.0)
+        self.low_bass_slider.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=10)
+
         # Presence
         presence_frame = ttk.Frame(self.tone_tab, style="Panel.TFrame")
         presence_frame.pack(fill=tk.X, padx=20, pady=5)
@@ -577,6 +623,24 @@ class MainView(tk.Tk):
         )
         self.lufs_slider.set(-14.0)
         self.lufs_slider.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=10)
+
+        # Limiter Ceiling
+        ceiling_frame = ttk.Frame(self.dynamics_tab, style="Panel.TFrame")
+        ceiling_frame.pack(fill=tk.X, padx=20, pady=5)
+        lbl_ceiling = ttk.Label(
+            ceiling_frame, text="Ceiling (dBFS)", width=15, style="Panel.TLabel"
+        )
+        lbl_ceiling.pack(side=tk.LEFT)
+        ToolTip(lbl_ceiling, "Maximum peak level.\n-0.2 for loudness, -1.0 for safety.")
+        self.ceiling_slider = ttk.Scale(
+            ceiling_frame,
+            from_=-3.0,
+            to=0.0,
+            orient=tk.HORIZONTAL,
+            style="Horizontal.TScale",
+        )
+        self.ceiling_slider.set(-1.0)
+        self.ceiling_slider.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=10)
 
         self.match_btn = ttk.Button(self.dynamics_tab, text="Auto-Match LUFS", width=15)
         self.match_btn.pack(pady=20)

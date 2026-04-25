@@ -51,6 +51,13 @@ class UIController:
         self.current_gain_mult = 1.0
         self.current_width_mult = 1.0
 
+        # A/B Loudness Matching state
+        self.ab_loudness_match = False
+        self.dry_lufs = None
+        self.wet_lufs = None
+        self.lm_gain_linear = 1.0   # Pre-computed scalar for instant A/B
+        self.player_ready_wet_matched = None  # LM-adjusted wet buffer cache
+
         self.visuals_enabled = True
         self.lufs_history = []
         self.fft_history = None  # For smoothing the spectrogram
@@ -63,6 +70,7 @@ class UIController:
         self.view.play_btn.config(command=self.toggle_play)
         self.view.btn_a.config(command=lambda: self.set_listen_mode("A"))
         self.view.btn_b.config(command=lambda: self.set_listen_mode("B"))
+        self.view.btn_lm.config(command=self.toggle_ab_loudness_match)
 
         # Sliders: Trigger debounced render
         self.view.gain_slider.config(
@@ -94,6 +102,12 @@ class UIController:
             self.view.punch_slider.config(command=self.on_slider_change)
         if hasattr(self.view, "presence_slider"):
             self.view.presence_slider.config(command=self.on_slider_change)
+        if hasattr(self.view, "low_bass_slider"):
+            self.view.low_bass_slider.config(command=self.on_slider_change)
+        if hasattr(self.view, "air_freq_slider"):
+            self.view.air_freq_slider.config(command=self.on_slider_change)
+        if hasattr(self.view, "ceiling_slider"):
+            self.view.ceiling_slider.config(command=self.on_slider_change)
 
         self.view.sat_mode_combo.bind("<<ComboboxSelected>>", self.on_slider_change)
         self.view.mono_freq_slider.config(command=self.on_slider_change)
@@ -164,6 +178,9 @@ class UIController:
             self.view.lufs_slider.set(
                 preset_data.get("target_lufs", preset_data.get("Target LUFS", -14.0))
             )
+            self.view.low_bass_slider.set(preset_data.get("low_bass", 0.0))
+            self.view.air_freq_slider.set(preset_data.get("air_freq", 10.0))
+            self.view.ceiling_slider.set(preset_data.get("ceiling", -1.0))
 
             # Unlock Auto-Match once a preset (vibe) is chosen
             self.view.match_btn.config(state="normal")
@@ -205,6 +222,9 @@ class UIController:
                 "input_gain": float(self.view.gain_slider.get()),
                 "glue": float(self.view.glue_slider.get()),
                 "parallel_comp": float(self.view.parallel_slider.get()),
+                "low_bass": float(self.view.low_bass_slider.get()),
+                "air_freq": float(self.view.air_freq_slider.get()),
+                "ceiling": float(self.view.ceiling_slider.get()),
                 "description": "User Custom Preset",
             }
             if preset_manager.save_custom_preset(name, data):
@@ -419,6 +439,60 @@ class UIController:
         self.player.stop()
         self.view.play_btn.config(text="▶ Play", style="TButton")
 
+    def toggle_ab_loudness_match(self):
+        """Toggle loudness matching for A/B comparison on the main console."""
+        self.ab_loudness_match = not self.ab_loudness_match
+        self.view.ab_loudness_match_var.set(self.ab_loudness_match)
+
+        if self.ab_loudness_match:
+            self.view.btn_lm.config(style="ActiveToggle.TButton")
+            self._recalculate_lm_offset()
+        else:
+            self.view.btn_lm.config(style="TButton")
+            self.player_ready_wet_matched = None
+
+        # Re-apply current listen mode with the new LM state
+        if self.listen_mode == "B":
+            self.set_listen_mode("B")
+
+    def _recalculate_lm_offset(self):
+        """Measure LUFS of dry & wet, compute gain scalar to match."""
+        if self.player_ready_dry is None or self.player_ready_wet is None:
+            self.lm_gain_linear = 1.0
+            self.player_ready_wet_matched = None
+            return
+
+        import pyloudnorm as pyln
+        meter = pyln.Meter(self.sample_rate)
+
+        try:
+            dry_f64 = self.player_ready_dry.astype(np.float64)
+            if dry_f64.ndim == 1:
+                dry_f64 = dry_f64.reshape(-1, 1)
+            self.dry_lufs = meter.integrated_loudness(dry_f64)
+        except Exception:
+            self.dry_lufs = -np.inf
+
+        try:
+            wet_f64 = self.player_ready_wet.astype(np.float64)
+            if wet_f64.ndim == 1:
+                wet_f64 = wet_f64.reshape(-1, 1)
+            self.wet_lufs = meter.integrated_loudness(wet_f64)
+        except Exception:
+            self.wet_lufs = -np.inf
+
+        if self.dry_lufs > -70 and self.wet_lufs > -70:
+            offset_db = self.dry_lufs - self.wet_lufs  # Negative = attenuate wet
+            self.lm_gain_linear = 10 ** (offset_db / 20.0)
+        else:
+            self.lm_gain_linear = 1.0
+
+        # Pre-compute the matched buffer so A/B switching stays instant
+        matched = self.player_ready_wet * self.lm_gain_linear
+        self.player_ready_wet_matched = np.ascontiguousarray(
+            np.clip(matched, -1.0, 1.0), dtype=np.float32
+        )
+
     def set_listen_mode(self, mode):
         self.listen_mode = mode
         if mode == "A":
@@ -429,7 +503,10 @@ class UIController:
         else:
             self.view.btn_a.config(style="TButton")
             self.view.btn_b.config(style="ActiveToggle.TButton")
-            if self.player_ready_wet is not None:
+            # Use loudness-matched buffer when LM is active
+            if self.ab_loudness_match and self.player_ready_wet_matched is not None:
+                self.player.set_buffer(self.player_ready_wet_matched, self.sample_rate)
+            elif self.player_ready_wet is not None:
                 self.player.set_buffer(self.player_ready_wet, self.sample_rate)
             elif self.player_ready_dry is not None:
                 self.player.set_buffer(self.player_ready_dry, self.sample_rate)
@@ -572,6 +649,10 @@ class UIController:
         if self.listen_mode == "A":
             self.set_listen_mode("B")
 
+        # Re-enable Auto-Match since settings are now different
+        if hasattr(self.view, 'match_btn'):
+            self.view.match_btn.config(state="normal")
+
         # Cancel any pending timers
         if self.render_timer is not None:
             self.view.after_cancel(self.render_timer)
@@ -586,6 +667,9 @@ class UIController:
         # Update Real-Time Readouts
         m_freq = int(float(self.view.mono_freq_slider.get()))
         self.view.mono_freq_val.config(text=f"{m_freq} Hz")
+
+        a_freq = float(self.view.air_freq_slider.get())
+        self.view.air_freq_val.config(text=f"{a_freq:.1f} kHz")
 
         # Update LUFS Target Line on UI immediately
         self.view.meter_lufs.meter.set_target(float(self.view.lufs_slider.get()))
@@ -615,6 +699,9 @@ class UIController:
             "mud_bypass": self.view.mud_bypass_var.get(),
             "punch_db": float(self.view.punch_slider.get()),
             "punch_bypass": self.view.punch_bypass_var.get(),
+            "low_bass_db": float(self.view.low_bass_slider.get()),
+            "ceiling_db": float(self.view.ceiling_slider.get()),
+            "air_freq_hz": float(self.view.air_freq_slider.get()) * 1000.0,
         }
 
     def trigger_preview_render(self):
@@ -761,12 +848,19 @@ class UIController:
         self.current_gain_mult = 1.0
         self.current_width_mult = 1.0
 
+        # Recalculate loudness match offset with the new wet buffer
+        if self.ab_loudness_match:
+            self._recalculate_lm_offset()
+
         self.is_rendering = False
         self.view.status_label.config(text="Ready ✓")
 
-        # Full render is done — always hot-swap the player to the high-quality buffer
+        # Full render is done — hot-swap the player to the appropriate buffer
         if self.listen_mode == "B":
-            self.player.set_buffer(self.player_ready_wet, self.sample_rate)
+            if self.ab_loudness_match and self.player_ready_wet_matched is not None:
+                self.player.set_buffer(self.player_ready_wet_matched, self.sample_rate)
+            else:
+                self.player.set_buffer(self.player_ready_wet, self.sample_rate)
 
     def _on_preview_complete(self, preview_buffer):
         """Hot-swap player to the fast preview buffer for near-instant audition."""
@@ -939,7 +1033,7 @@ class UIController:
                     self.view.status_label.config(
                         text=f"Matched to {actual_lufs:.1f} LUFS"
                     )
-                    self.view.match_btn.config(state="normal")
+                    # Stay disabled — no point re-running until settings change
                     self.trigger_render()
                     messagebox.showinfo(
                         "Loudness Match",
@@ -1320,6 +1414,10 @@ class UIController:
                     "mud_bypass": bool(p_data.get("mud_bypass", True)),
                     "punch_db": float(p_data.get("punch_db", 0.0)),
                     "punch_bypass": bool(p_data.get("punch_bypass", False)),
+                    "parallel_comp": float(p_data.get("parallel_comp", 0.0)) / 100.0,
+                    "low_bass_db": float(p_data.get("low_bass", 0.0)),
+                    "ceiling_db": float(p_data.get("ceiling", -1.0)),
+                    "air_freq_hz": float(p_data.get("air_freq", 10.0)) * 1000.0,
                 }
 
                 # Perform the master

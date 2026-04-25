@@ -39,6 +39,9 @@ class AudioProcessor:
         mud_bypass: bool = True,
         punch_db: float = 0.0,
         punch_bypass: bool = False,
+        low_bass_db: float = 0.0,
+        ceiling_db: float = -1.0,
+        air_freq_hz: float = 10000.0,
     ) -> np.ndarray:
         """
         Process the incoming audio data array.
@@ -58,6 +61,15 @@ class AudioProcessor:
         if input_gain_db != 0.0:
             input_gain_linear = 10 ** (input_gain_db / 20.0)
             audio_data = audio_data * input_gain_linear
+
+        # 0.5 Low-Shelf "Thump" Boost (Targeting ~100Hz)
+        if low_bass_db != 0.0:
+            nyquist = self.sample_rate / 2.0
+            # Gentle 1st order shelf for musicality
+            b_low, a_low = signal.butter(1, 100.0 / nyquist, btype="low")
+            low_signal = signal.filtfilt(b_low, a_low, audio_data, axis=0)
+            low_gain_linear = 10 ** (low_bass_db / 20.0) - 1.0
+            audio_data = audio_data + (low_signal * low_gain_linear)
 
         # 1. Matching EQ (Pre-saturation/compression to shape the tone)
         if match_eq_fir is not None and match_amount > 0.0:
@@ -83,7 +95,7 @@ class AudioProcessor:
 
             # Linear Phase EQ (Air Shelf targeted strictly on the Side Channel for width)
             # The 30Hz high-pass sub-cut is inherently applied during this step.
-            mid = self.linear_phase_eq(mid, air_gain_db=0.0)
+            mid = self.linear_phase_eq(mid, air_gain_db=0.0, air_freq_hz=air_freq_hz)
 
             # --- Mid Channel Mud Cleanup ---
             # Wide -2dB dip at ~350Hz to remove mud from center
@@ -112,7 +124,7 @@ class AudioProcessor:
                 mud_gain = 10 ** (-mud_cleanup_db / 20.0)
                 mid = mid * mud_gain + mud_band * (mud_gain - 1.0)
 
-            side = self.linear_phase_eq(side, air_gain_db=air_gain_db)
+            side = self.linear_phase_eq(side, air_gain_db=air_gain_db, air_freq_hz=air_freq_hz)
 
             # Stereo Widening
             if stereo_width_db != 0.0:
@@ -170,7 +182,7 @@ class AudioProcessor:
 
         else:
             # Mono fallback
-            audio_data = self.linear_phase_eq(audio_data, air_gain_db)
+            audio_data = self.linear_phase_eq(audio_data, air_gain_db, air_freq_hz=air_freq_hz)
             if not exciter_bypass:
                 audio_data = self.multiband_drive(
                     audio_data,
@@ -217,7 +229,7 @@ class AudioProcessor:
         audio_data = np.tanh(audio_data / clip_threshold) * clip_threshold
 
         # 5. True Peak Limiter
-        audio_data = self.limit(audio_data)
+        audio_data = self.limit(audio_data, ceiling_db=ceiling_db)
 
         return audio_data
 
@@ -244,6 +256,9 @@ class AudioProcessor:
         mud_bypass: bool = True,
         punch_db: float = 0.0,
         punch_bypass: bool = False,
+        low_bass_db: float = 0.0,
+        ceiling_db: float = -1.0,
+        air_freq_hz: float = 10000.0,
     ) -> np.ndarray:
         """
         Fast preview render — identical DSP chain to process() but replaces the
@@ -263,6 +278,14 @@ class AudioProcessor:
         if input_gain_db != 0.0:
             audio_data *= 10 ** (input_gain_db / 20.0)
 
+        # 0.5 Low-Shelf "Thump" (Causal)
+        if low_bass_db != 0.0:
+            nyquist = self.sample_rate / 2.0
+            b_low, a_low = signal.butter(1, 100.0 / nyquist, btype="low")
+            low_signal = signal.lfilter(b_low, a_low, audio_data, axis=0)
+            low_gain_linear = 10 ** (low_bass_db / 20.0) - 1.0
+            audio_data = audio_data + (low_signal * low_gain_linear)
+
         # 1. Matching EQ
         if match_eq_fir is not None and match_amount > 0.0:
             audio_data = self.apply_matching_eq(audio_data, match_eq_fir, match_amount)
@@ -278,7 +301,7 @@ class AudioProcessor:
             side = side.reshape(-1, 1)
 
             # Use causal EQ for faster preview
-            mid = self.causal_eq(mid, air_gain_db=0.0)
+            mid = self.causal_eq(mid, air_gain_db=0.0, air_freq_hz=air_freq_hz)
 
             # --- Mid Channel Mud Cleanup (causal for speed) ---
             if mud_bypass:
@@ -301,7 +324,7 @@ class AudioProcessor:
             presence_band = signal.lfilter(b_presence, a_presence, mid, axis=0)
             mid = mid + (presence_band * 0.3)
 
-            side = self.causal_eq(side, air_gain_db=air_gain_db)
+            side = self.causal_eq(side, air_gain_db=air_gain_db, air_freq_hz=air_freq_hz)
 
             if stereo_width_db != 0.0:
                 side = self.apply_stereo_width(side, stereo_width_db)
@@ -345,7 +368,7 @@ class AudioProcessor:
             audio_data = np.hstack((dec_L, dec_R))
         else:
             # Use causal EQ for mono fallback
-            audio_data = self.causal_eq(audio_data, air_gain_db)
+            audio_data = self.causal_eq(audio_data, air_gain_db, air_freq_hz=air_freq_hz)
             if not exciter_bypass:
                 audio_data = self.multiband_drive(
                     audio_data,
@@ -374,8 +397,9 @@ class AudioProcessor:
             audio_data = self.apply_punch_boost_causal(audio_data, punch_db)
 
         # 4. Soft-clip instead of hard clip (smoother limiting for preview)
-        clip_threshold = 10 ** (-3.0 / 20.0)  # -3dBFS
-        audio_data = np.tanh(audio_data / clip_threshold) * clip_threshold
+        # Apply ceiling here too
+        ceiling_linear = 10 ** (ceiling_db / 20.0)
+        audio_data = np.tanh(audio_data / (ceiling_linear * 0.9)) * (ceiling_linear * 0.9)
 
         return audio_data
 
@@ -401,13 +425,11 @@ class AudioProcessor:
         rms_db = 20 * np.log10(rms_linear)
         return rms_db
 
-    def linear_phase_eq(
-        self, audio_data: np.ndarray, air_gain_db: float = 2.0
-    ) -> np.ndarray:
+    def linear_phase_eq(self, audio_data: np.ndarray, air_gain_db: float = 2.0, air_freq_hz: float = 10000.0) -> np.ndarray:
         """
-        Applies a Linear Phase EQ (zero-phase filtering via filtfilt).
+        Linear phase EQ chain:
         - High-pass at 30Hz to remove rumble.
-        - 'Air' shelf at 12kHz.
+        - 'Air' shelf at configurable frequency.
         """
         nyquist = self.sample_rate / 2.0
 
@@ -419,10 +441,10 @@ class AudioProcessor:
         # Zero-phase forward-backward filtering
         audio_data = signal.filtfilt(b_hp, a_hp, audio_data, axis=0)
 
-        # --- High-shelf 'Air' filter (12kHz) ---
+        # --- High-shelf 'Air' filter ---
         # Since filtfilt gives zero phase shift, we can create a linear-phase high-shelf
         # by isolating the high frequencies and mixing them back into the signal.
-        air_freq = 10000.0 / nyquist
+        air_freq = air_freq_hz / nyquist
         if air_freq < 1.0:  # Ensure valid frequency for sample rate
             b_air, a_air = signal.butter(2, air_freq, btype="high")
             air_signal = signal.filtfilt(b_air, a_air, audio_data, axis=0)
@@ -434,7 +456,7 @@ class AudioProcessor:
 
         return audio_data
 
-    def causal_eq(self, audio_data: np.ndarray, air_gain_db: float = 2.0) -> np.ndarray:
+    def causal_eq(self, audio_data: np.ndarray, air_gain_db: float = 2.0, air_freq_hz: float = 10000.0) -> np.ndarray:
         """
         Fast causal EQ for real-time preview - single pass filtering.
         Uses forward-only IIR filters for speed.
@@ -446,8 +468,8 @@ class AudioProcessor:
         b_hp, a_hp = signal.butter(4, hp_freq, btype="high")
         audio_data = signal.lfilter(b_hp, a_hp, audio_data, axis=0)
 
-        # --- Causal High-shelf 'Air' filter (10kHz) ---
-        air_freq = 10000.0 / nyquist
+        # --- Causal High-shelf 'Air' filter ---
+        air_freq = air_freq_hz / nyquist
         if air_freq < 1.0:
             b_air, a_air = signal.butter(2, air_freq, btype="high")
             air_signal = signal.lfilter(b_air, a_air, audio_data, axis=0)

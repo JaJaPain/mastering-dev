@@ -1,29 +1,50 @@
-# Creating the content for the mastering_upgrades.md file
+# TODO: Mastering App Enhancements
 
-markdown_content = """# Mastering App Upgrade Roadmap
+## Completed ✅
 
-This document summarizes the technical suggestions and DSP modules discussed to bridge the gap between your custom mastering app and commercial "hyped" masters like BandLab.
+- [x] **Low-shelf boost (~100 Hz)** — `low_bass_db` slider in Tone tab
+- [x] **Air Shelf shifted to 8–10 kHz** — `air_freq_slider` in Tone tab (8–16 kHz range)
+- [x] **Stereo widening knob** — `width_slider` in Stereo tab
+- [x] **"Tape"-style saturation mode** — `sat_mode_combo` selector
+- [x] **"Studio-Fire" preset** — BandLab-inspired defaults bundled in `presets.json`
+- [x] **Parallel NY-style compression** — `parallel_slider` in Dynamics tab
+- [x] **Limiter ceiling control** — `ceiling_slider` in Dynamics tab
+- [x] **LUFS target control** — `lufs_slider` in Dynamics tab
+- [x] **Mud-cleanup depth knob** — `mud_slider` in Tone tab
+- [x] **UI sliders for all new parameters** — compact layout preserved
+- [x] **All presets inherit new knobs** — fallback defaults in controller
+- [x] **Loudness Match toggle** — Comparison Console header (Preset Battle & Track Match)
+- [x] **Fixed `linear_phase_eq` deletion** — restored function signature (Gemini Flash bug)
+- [x] **Project isolation audit** — no cross-project paths remain
 
-## 1. Core Frequency Enhancements (Bridging the Gap)
-After comparing your master with the BandLab (BL) version, these are the key areas where your engine can be "pushed" for a more modern, commercial sound:
+## Planned / In Progress
 
-### A. Low-End Weight & "Thump"
-Your master currently sounds lean in the sub-bass. BL version feels more "glued" and heavy.
-* **Suggestion:** Implement a subtle **Low-Shelf Boost** starting around **100Hz**.
-* **Punch Module:** Use a dynamic expansion logic to specifically target **60Hz - 110Hz** during transients.
-
-### B. High-End Clarity & "Air"
-BL uses aggressive high-end expansion to create an "expensive" sizzle.
-* **Suggestion:** Move your current Air Shelf frequency from **12kHz** down to **8kHz** or **10kHz**. 
-* **Exciter:** Apply saturation specifically to the High-Mids and Highs to generate even harmonics.
-
-### C. Mid-Range "Carve" (Removing Mud)
-Your master has a lot of energy in the 400Hz-800Hz range which makes it sound "warm" but occasionally "boxy."
-* **Suggestion:** Apply a wide-Q parametric dip around **350Hz - 500Hz** to clear out the "mud."
+- [ ] **Tune default slider values** to match TODO spec (air=5dB, ceiling=-0.2, mud=3, low-bass=2)
+- [ ] **Update README** to document new Loudness Match feature
+- [ ] **Add tooltips** for Loudness Match toggle explaining what it does
 
 ---
 
-## 2. New DSP Modules (Toggle Features)
+## Mastering App Upgrade Roadmap
 
-### Module 1: "Clarity" (Mud Cleanup)
-Uses a **Peaking EQ** (Bell Curve) for a more natural sound than standard filters.
+This document summarizes the technical suggestions and DSP modules discussed to bridge the gap between your custom mastering app and commercial "hyped" masters.
+
+### 1. Core Frequency Enhancements (Bridging the Gap)
+
+#### A. Low-End Weight & "Thump"
+* **Done:** Low-Shelf Boost at 100Hz via `low_bass_db` parameter.
+* **Done:** Punch Module targeting 60Hz–110Hz transients.
+
+#### B. High-End Clarity & "Air"
+* **Done:** Air Shelf frequency now configurable (8–16 kHz) via `air_freq_hz`.
+* **Done:** Multi-band exciter applies saturation to High-Mids and Highs.
+
+#### C. Mid-Range "Carve" (Removing Mud)
+* **Done:** Parametric dip at 350–500Hz via `mud_cleanup_db`.
+
+### 2. Comparison Features
+
+#### Loudness Matching (NEW)
+* **Done:** Toggle in Comparison Console header normalizes all tracks to the quietest LUFS.
+* Eliminates volume bias during A/B preset battles and track matching.
+* Shows loudness spread (dB) and "MATCHED ✓" status indicator.
